@@ -622,3 +622,32 @@ saved trainer matches the configured name. The mDNS record lists the full set fr
 record now: Zwift `00000001-19ca…`, FTMS `0x1826`, CPS `0x1818`, Saris `c0f4013a…`), Zwift's
 service discovery and reads are answered from the saved copy, its subscriptions are kept and
 applied when the trainer connects, as after a mid-ride reconnect.
+
+## Race 2026-12-01 (`alpha.14`) and fix (`alpha.15`)
+
+73 min of log, avg 204 W, peak 925 W, SIM + virtual shifting. Meter on the first try twice, no
+drift warning (−2.7 … −0.4 %), trainer data age p95 651 ms, meter 945 ms, heap ≥ 78 kB.
+
+**Timeline of the incident.** 05:58:01 Zwift disconnected (Zwift crashed; the bridge's data was
+normal up to that second, no stall). 05:58:55 the restarted Zwift connected. ~05:59:02 the bridge
+rebooted: reset reason task watchdog. 05:59:04 boot, 6 remembered trainer services published;
+05:59:06 Zwift reconnected (before the trainer, the alpha.14 change working as intended);
+05:59:10 trainer, 05:59:11 control and virtual shifting back, 05:59:15 meter. Bridge outage ~9 s.
+
+**Cause, from the core dump** (`/crash/dump` read from the PC, ELF hash `b4552f088b293140` =
+alpha.14): the AsyncTCP task was in `NimBLERemoteDescriptor::writeValue` ←
+`BTDeviceManager::changeBLENotify` ← `onCharacteristicSubscriptionChanged` ←
+`Characteristic::addSubscription` (Zwift subscribing after its restart), while the loop task was
+in `NimBLERemoteCharacteristic::writeValue` ← `TrainerControl::sendFTMS` (a control-point write).
+Two blocking GATT requests on the same trainer connection from two tasks; the AsyncTCP task is
+on the task watchdog (`CONFIG_ASYNC_TCP_USE_WDT`, 5 s) and didn't come back in time. The panic
+is reported in IDLE0 because that is where the watchdog interrupt landed. Latent since
+TrainerControl started writing the control point from the loop (v1 had only Zwift's writes);
+it needs Zwift to (re)subscribe while the bridge is driving the trainer, i.e. a Zwift restart
+mid-ride.
+
+**Fix:** no GATT calls in the AsyncTCP task. Subscription changes and pass-through writes from
+Zwift are queued and done by the main loop (`BTDeviceManager::processGattQueue`, up to 4 per
+loop, dropped when the trainer disconnects; subscriptions are restored on connect as before).
+Zwift's reads are answered from a cache filled at connect (every readable characteristic is read
+then, in the loop) or remembered from the last connection.

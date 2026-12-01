@@ -358,7 +358,8 @@ bool DirConManager::processDirConMessage(DirConMessage *dirConMessage, AsyncClie
             log_w("Blocked pass-through control write to %s while Zwift protocol is active", characteristic->UUID.toString().c_str());
             break;
           }
-          if (!BTDeviceManager::writeBLECharacteristic(characteristic->getService()->UUID, characteristic->UUID, &(dirConMessage->AdditionalData), true)) {
+          // queued for the main loop (never a blocking GATT call in the AsyncTCP task)
+          if (!BTDeviceManager::queueWrite(characteristic->getService()->UUID, characteristic->UUID, dirConMessage->AdditionalData, true)) {
             returnMessage.Identifier = DIRCON_RESPCODE_CHARACTERISTIC_OPERATION_NOT_SUPPORTED;
             break;
           }
@@ -393,7 +394,8 @@ bool DirConManager::processDirConMessage(DirConMessage *dirConMessage, AsyncClie
       characteristic->readsFromZwift++;
       if (characteristic->getService() != nullptr) {
         if (!characteristic->getService()->isInternal()) {
-          returnMessage.AdditionalData = BTDeviceManager::readBLECharacteristic(characteristic->getService()->UUID, characteristic->UUID);
+          // read at connect (or remembered from the last connection); no GATT call here
+          returnMessage.AdditionalData = BTDeviceManager::readCachedCharacteristic(characteristic->getService()->UUID, characteristic->UUID);
           if (returnMessage.AdditionalData.size() == 0) {
             returnMessage.Identifier = DIRCON_RESPCODE_CHARACTERISTIC_OPERATION_NOT_SUPPORTED;
             break;

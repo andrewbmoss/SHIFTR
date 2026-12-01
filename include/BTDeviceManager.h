@@ -39,6 +39,10 @@ class BTDeviceManager {
   static bool isTrainerReady();
   // recreate the last trainer's services for Zwift before the trainer connects (call once at boot)
   static void restoreSnapshot();
+  // for Zwift's requests (AsyncTCP task): the main loop does the GATT work
+  static void queueNotifyChange(Characteristic* characteristic);
+  static bool queueWrite(const NimBLEUUID& serviceUUID, const NimBLEUUID& characteristicUUID, const std::vector<uint8_t>& data, bool withResponse);
+  static std::vector<uint8_t> readCachedCharacteristic(const NimBLEUUID& serviceUUID, const NimBLEUUID& characteristicUUID);
   static std::vector<NimBLEAdvertisedDevice>* getScannedDevices();
   static String getStatusMessage();
 
@@ -56,6 +60,7 @@ class BTDeviceManager {
   static void handleScanEnd();
   static std::string buildSnapshot();
   static void saveSnapshotIfChanged();
+  static void processGattQueue();
   static ServiceManager* serviceManager;
   static NimBLEClient* nimBLEClient;
   static std::vector<NimBLEUUID> remoteDeviceFilterUUIDs;

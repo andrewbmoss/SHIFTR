@@ -89,6 +89,23 @@ std::vector<CachedValue> valueCache;
 volatile bool snapshotDirty = false;
 std::string savedSnapshot;
 
+// All GATT traffic to the trainer runs in the main loop. Zwift's requests arrive in the AsyncTCP
+// task, and doing the trainer's (blocking) GATT write there collided with the main loop's own
+// control-point write: on 12-01 Zwift reconnected mid-race, its subscription waited in
+// NimBLERemoteDescriptor::writeValue while the loop was in TrainerControl::sendFTMS, the AsyncTCP
+// task missed its 5 s watchdog and the bridge rebooted. Requests are queued here instead.
+struct GattRequest {
+  bool isWrite;
+  Characteristic* characteristic;   // notification change: the state is read when it's processed
+  NimBLEUUID service;
+  NimBLEUUID uuid;
+  std::vector<uint8_t> data;
+  bool withResponse;
+};
+std::mutex gattQueueMutex;
+std::vector<GattRequest> gattQueue;
+constexpr size_t MAX_GATT_QUEUE = 32;
+
 void putUUID(std::string& out, const NimBLEUUID& uuid) {
   const ble_uuid_any_t* native = uuid.getNative();
   if (native->u.type == BLE_UUID_TYPE_16) {
@@ -196,6 +213,52 @@ std::string BTDeviceManager::buildSnapshot() {
   return out;
 }
 
+void BTDeviceManager::queueNotifyChange(Characteristic* characteristic) {
+  std::lock_guard<std::mutex> guard(gattQueueMutex);
+  for (GattRequest& request : gattQueue) {
+    if (!request.isWrite && (request.characteristic == characteristic)) return;  // already queued
+  }
+  if (gattQueue.size() >= MAX_GATT_QUEUE) return;
+  gattQueue.push_back({false, characteristic, NimBLEUUID(), NimBLEUUID(), {}, false});
+}
+
+bool BTDeviceManager::queueWrite(const NimBLEUUID& serviceUUID, const NimBLEUUID& characteristicUUID, const std::vector<uint8_t>& data, bool withResponse) {
+  if (!trainerReady) return false;
+  std::lock_guard<std::mutex> guard(gattQueueMutex);
+  if (gattQueue.size() >= MAX_GATT_QUEUE) return false;
+  gattQueue.push_back({true, nullptr, serviceUUID, characteristicUUID, data, withResponse});
+  return true;
+}
+
+void BTDeviceManager::processGattQueue() {
+  if (!trainerReady) {
+    // writes are for the connection that's gone; subscriptions are restored on connect anyway
+    std::lock_guard<std::mutex> guard(gattQueueMutex);
+    gattQueue.clear();
+    return;
+  }
+  for (int handled = 0; handled < 4; handled++) {
+    GattRequest request;
+    {
+      std::lock_guard<std::mutex> guard(gattQueueMutex);
+      if (gattQueue.empty()) return;
+      request = gattQueue.front();
+      gattQueue.erase(gattQueue.begin());
+    }
+    if (request.isWrite) {
+      writeBLECharacteristic(request.service, request.uuid, &request.data, request.withResponse);
+    } else if (!isPinned(request.characteristic->UUID)) {
+      changeBLENotify(request.characteristic, request.characteristic->getSubscriptions().size() == 0);
+    }
+  }
+}
+
+std::vector<uint8_t> BTDeviceManager::readCachedCharacteristic(const NimBLEUUID& serviceUUID, const NimBLEUUID& characteristicUUID) {
+  std::vector<uint8_t> value;
+  lookupCachedValue(serviceUUID, characteristicUUID, value);
+  return value;
+}
+
 void BTDeviceManager::saveSnapshotIfChanged() {
   static uint32_t lastSaveAt = 0;
   if (!snapshotDirty || !trainerReady || (serviceManager == nullptr)) return;
@@ -291,13 +354,8 @@ class BTDeviceServiceManagerCallbacks : public ServiceManagerCallbacks {
         // the bridge itself needs this one, it stays subscribed for the whole connection
         return;
       }
-      if (removed && (characteristic->getSubscriptions().size() == 0)) {
-        BTDeviceManager::changeBLENotify(characteristic, true);
-      } else {
-        if (characteristic->getSubscriptions().size() > 0) {
-          BTDeviceManager::changeBLENotify(characteristic, false);
-        }
-      }
+      // usually called in the AsyncTCP task: the main loop makes the GATT call
+      BTDeviceManager::queueNotifyChange(characteristic);
     }
   };
 };
@@ -347,6 +405,7 @@ void BTDeviceManager::update() {
   }
   scanTimer.tick();
   connectTimer.tick();
+  processGattQueue();
   saveSnapshotIfChanged();
   if (connected) {
     if (nimBLEClient != nullptr) {
@@ -487,6 +546,11 @@ bool BTDeviceManager::connectRemoteDevice(NimBLEAdvertisedDevice* remoteDevice) 
             service->addCharacteristic(characteristic);
           }
           characteristic->setProperties(getProperties((*remoteCharacterisic)));
+          // read it now, in the main loop, so Zwift's reads are answered from the cache
+          if ((*remoteCharacterisic)->canRead()) {
+            std::vector<uint8_t> value = (*remoteCharacterisic)->readValue();
+            if (!value.empty()) storeCachedValue((*remoteService)->getUUID(), (*remoteCharacterisic)->getUUID(), value);
+          }
         }
       }
     }
