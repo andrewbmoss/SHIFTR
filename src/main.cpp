@@ -223,6 +223,8 @@ void setup() {
     ESP.restart();
   }
   log_i("DirCon Manager initialized");
+  // the last trainer's services, so a Zwift started before the trainer wakes up still sees it
+  BTDeviceManager::restoreSnapshot();
 
   log_i("Startup finished");
 }

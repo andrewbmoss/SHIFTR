@@ -59,19 +59,25 @@ int16_t DirConManager::ftmsGrade;
 uint8_t DirConManager::ftmsCrr;
 uint8_t DirConManager::ftmsCw;
 
+// the advertised services in the DirCon mDNS record; Zwift decides from this list whether the
+// bridge is a trainer, and keeps the record for its TTL
+static void updateServiceUUIDsTxt(ServiceManager *serviceManager) {
+  String serviceUUIDs = "";
+  for (Service *currentService : serviceManager->getServices()) {
+    if (currentService->isAdvertised()) {
+      if (serviceUUIDs != "") {
+        serviceUUIDs += ",";
+      }
+      serviceUUIDs += currentService->UUID.to16().toString().c_str();
+    }
+  }
+  MDNS.addServiceTxt(DIRCON_MDNS_SERVICE_NAME, DIRCON_MDNS_SERVICE_PROTOCOL, "ble-service-uuids", serviceUUIDs.c_str());
+}
+
 class DirConServiceManagerCallbacks : public ServiceManagerCallbacks {
   void onServiceAdded(Service *service) {
     if (service->isAdvertised()) {
-      String serviceUUIDs = "";
-      for (Service *currentService : service->getServiceManager()->getServices()) {
-        if (currentService->isAdvertised()) {
-          if (serviceUUIDs != "") {
-            serviceUUIDs += ",";
-          }
-          serviceUUIDs += currentService->UUID.to16().toString().c_str();
-        }
-      }
-      MDNS.addServiceTxt(DIRCON_MDNS_SERVICE_NAME, DIRCON_MDNS_SERVICE_PROTOCOL, "ble-service-uuids", serviceUUIDs.c_str());
+      updateServiceUUIDsTxt(service->getServiceManager());
     };
   };
 
@@ -131,7 +137,9 @@ bool DirConManager::start() {
     MDNS.addService(DIRCON_MDNS_SERVICE_NAME, DIRCON_MDNS_SERVICE_PROTOCOL, DIRCON_TCP_PORT);
     MDNS.addServiceTxt(DIRCON_MDNS_SERVICE_NAME, DIRCON_MDNS_SERVICE_PROTOCOL, "mac-address", Utils::getMacAddressString().c_str());
     MDNS.addServiceTxt(DIRCON_MDNS_SERVICE_NAME, DIRCON_MDNS_SERVICE_PROTOCOL, "serial-number", Utils::getSerialNumberString().c_str());
-    MDNS.addServiceTxt(DIRCON_MDNS_SERVICE_NAME, DIRCON_MDNS_SERVICE_PROTOCOL, "ble-service-uuids", "");
+    // the bridge's own services (added before this) are in the list from the start; up to
+    // alpha.13 it was empty until the trainer connected
+    updateServiceUUIDsTxt(serviceManager);
     dirConServer->begin();
     dirConServer->onClient(&handleNewClient, dirConServer);
     started = true;

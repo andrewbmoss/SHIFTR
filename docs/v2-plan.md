@@ -588,3 +588,37 @@ samples, no gaps, one 5.3 s main-loop stall (below). Heap minimum 63 kB, largest
   connected) but not by design. Fixed: `startScan()` keeps a single scan task, `handleScanEnd()` a
   single connect task, `doConnect()` never replaces a working connection, and the rescan path in
   `doScan()` reports the disconnect.
+
+## Ride 2026-11-30 (`alpha.13`, fans off) and fixes (`alpha.14`)
+
+52 min, avg 191 W corrected meter, SIM + virtual shifting. One trainer connection at power-on
+(alpha.13's fix works), meter on the first try, no gaps; the only stall is the trainer connect at
+boot. Link health the same as 11-28 (trainer data age p95 874 ms, meter 944 ms, RSSI −61/−59).
+
+**Heat:** no sign of it in the bridge or the radio links. The meter/trainer ratio started high and
+fell during the ride: 1.06 for the first ~30 min, 1.05 to 19:45, then 1.00–1.03. 11-28 shows the
+same shape, smaller (1.03 → 1.01). Overall 1.042 vs 1.014 on 11-28 at the same power (180–210 W:
+1.044 vs 1.008). Learned factor 1.021–1.050, drift at most +1.8 %, no warning. Whether the
+difference is temperature (it shrinks as things warm up, the opposite of what heat build-up
+would do), lower cadence (80 vs 86 rpm) or something else can't be told from these logs.
+
+**Crash in alpha.13** (found on the bridge: `/crash`, ELF hash `0e7f86f1b2dfd575` = alpha.13):
+StoreProhibited after `operator new` failed in `NimBLEAdvertisedDevice()` in
+`NimBLEScan::handleGapEvent`, NimBLE host task. The trainer scan ran until the trainer turned up;
+NimBLE keeps scannable advertisers whose scan response it never got in its own result list
+(with `maxResults = 0` it only erases a device after its callback ran), and phones rotate their
+addresses, so a scan left running for hours with the trainer off filled the heap. Same signature
+as the 11-25 dumps; the alpha.7 fix only covered SHIFTR's own list. Fix: trainer scans last 30 s,
+which makes NimBLE clear its list, and the next one starts a second later; a scan that found
+other devices but not the trainer goes straight back to scanning.
+
+**Zwift doesn't see SHIFTR when the trainer is asleep.** Zwift finds DirCon devices by mDNS and
+reads the `ble-service-uuids` TXT entry, which SHIFTR left empty until the trainer connected
+(the bridge's own services were never listed because they're added before the callback). The TXT
+record's TTL is 4500 s (checked from the PC), so a Zwift started before the trainer woke up keeps
+the empty list. Fix: the trainer's services, characteristics and the values Zwift reads are saved
+(NVS `tr_services`, at most once a minute, only when changed) and recreated at boot when the
+saved trainer matches the configured name. The mDNS record lists the full set from boot (live
+record now: Zwift `00000001-19ca…`, FTMS `0x1826`, CPS `0x1818`, Saris `c0f4013a…`), Zwift's
+service discovery and reads are answered from the saved copy, its subscriptions are kept and
+applied when the trainer connects, as after a mid-ride reconnect.

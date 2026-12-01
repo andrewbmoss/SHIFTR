@@ -8,6 +8,9 @@
 #include <UUIDs.h>
 #include <Utils.h>
 #include <arduino-timer.h>
+#include <Preferences.h>
+#include <SettingsManager.h>
+#include <Telemetry.h>
 
 std::vector<NimBLEUUID> BTDeviceManager::remoteDeviceFilterUUIDs{};
 std::vector<NimBLEAdvertisedDevice> BTDeviceManager::scannedDevices{};
@@ -52,9 +55,232 @@ NimBLEClient* BTDeviceManager::nimBLEClient{};
 bool BTDeviceManager::connected = false;
 volatile bool BTDeviceManager::trainerReady = false;
 static volatile bool scanEndPending = false;
+// A scan used to run until the trainer turned up, which can be all night. NimBLE keeps every
+// scannable advertiser whose scan response it hasn't seen in its own result list, and phones
+// change their address every ~15 min, so the list grew until the heap ran out (11-30 crash dump:
+// operator new in NimBLEAdvertisedDevice() in the NimBLE host task, alpha.13). A scan of this
+// length ends, NimBLE clears its list, and the next scan starts a second later.
+constexpr uint32_t TRAINER_SCAN_SECONDS = 30;
 bool BTDeviceManager::started = false;
 Timer<> BTDeviceManager::scanTimer = timer_create_default();
 Timer<> BTDeviceManager::connectTimer = timer_create_default();
+
+// ---------- remembered trainer services ----------
+// Zwift reads the DirCon mDNS record (with the "ble-service-uuids" list) when it starts and
+// keeps it for the record's TTL (75 min). Up to alpha.13 the list held only the bridge's own
+// services until the trainer was connected, so a Zwift started before the trainer woke up never
+// offered SHIFTR as a trainer. Now the services, characteristics and readable values of the last
+// trainer are saved and recreated at boot: Zwift sees the full trainer straight away, its
+// subscriptions are restored when the trainer connects (as after a mid-ride reconnect), and reads
+// are answered from the saved values while the trainer is away.
+namespace {
+const char* const SNAPSHOT_NAMESPACE = "shiftr-v2";
+const char* const SNAPSHOT_KEY = "tr_services";
+const uint8_t SNAPSHOT_VERSION = 1;
+constexpr size_t MAX_CACHED_VALUE = 32;
+
+struct CachedValue {
+  NimBLEUUID service;
+  NimBLEUUID characteristic;
+  std::vector<uint8_t> value;
+};
+std::mutex valueCacheMutex;
+std::vector<CachedValue> valueCache;
+volatile bool snapshotDirty = false;
+std::string savedSnapshot;
+
+void putUUID(std::string& out, const NimBLEUUID& uuid) {
+  const ble_uuid_any_t* native = uuid.getNative();
+  if (native->u.type == BLE_UUID_TYPE_16) {
+    out += (char)2;
+    out.append((const char*)&native->u16.value, 2);
+  } else if (native->u.type == BLE_UUID_TYPE_32) {
+    out += (char)4;
+    out.append((const char*)&native->u32.value, 4);
+  } else {
+    out += (char)16;
+    out.append((const char*)native->u128.value, 16);
+  }
+}
+
+bool getUUID(const std::string& in, size_t& pos, NimBLEUUID& uuid) {
+  if (pos >= in.size()) return false;
+  uint8_t length = (uint8_t)in[pos++];
+  if (pos + length > in.size()) return false;
+  const uint8_t* data = (const uint8_t*)in.data() + pos;
+  if (length == 2) {
+    uint16_t value;
+    memcpy(&value, data, 2);
+    uuid = NimBLEUUID(value);
+  } else if (length == 4) {
+    uint32_t value;
+    memcpy(&value, data, 4);
+    uuid = NimBLEUUID(value);
+  } else if (length == 16) {
+    ble_uuid128_t value;
+    value.u.type = BLE_UUID_TYPE_128;
+    memcpy(value.value, data, 16);
+    uuid = NimBLEUUID(&value);
+  } else {
+    return false;
+  }
+  pos += length;
+  return true;
+}
+
+bool getByte(const std::string& in, size_t& pos, uint8_t& value) {
+  if (pos >= in.size()) return false;
+  value = (uint8_t)in[pos++];
+  return true;
+}
+
+bool lookupCachedValue(const NimBLEUUID& service, const NimBLEUUID& characteristic, std::vector<uint8_t>& value) {
+  std::lock_guard<std::mutex> guard(valueCacheMutex);
+  for (CachedValue& cached : valueCache) {
+    if ((cached.service == service) && (cached.characteristic == characteristic)) {
+      value = cached.value;
+      return true;
+    }
+  }
+  return false;
+}
+
+void storeCachedValue(const NimBLEUUID& service, const NimBLEUUID& characteristic, const std::vector<uint8_t>& value) {
+  if (value.empty() || (value.size() > MAX_CACHED_VALUE)) return;
+  std::lock_guard<std::mutex> guard(valueCacheMutex);
+  for (CachedValue& cached : valueCache) {
+    if ((cached.service == service) && (cached.characteristic == characteristic)) {
+      if (cached.value != value) {
+        cached.value = value;
+        snapshotDirty = true;
+      }
+      return;
+    }
+  }
+  if (valueCache.size() >= 32) return;
+  valueCache.push_back({service, characteristic, value});
+  snapshotDirty = true;
+}
+}  // namespace
+
+std::string BTDeviceManager::buildSnapshot() {
+  // [version][name length][name][service count] then per service:
+  // [uuid][advertised][characteristic count] and per characteristic [uuid][properties u32][value length][value]
+  std::string out;
+  out += (char)SNAPSHOT_VERSION;
+  std::string name = connectedDeviceName.substr(0, 40);
+  out += (char)name.size();
+  out += name;
+  std::vector<Service*> services;
+  for (Service* service : serviceManager->getServices()) {
+    if (!service->isInternal()) services.push_back(service);
+  }
+  if (services.size() > 16) services.resize(16);
+  out += (char)services.size();
+  for (Service* service : services) {
+    putUUID(out, service->UUID);
+    out += (char)(service->isAdvertised() ? 1 : 0);
+    std::vector<Characteristic*> characteristics = service->getCharacteristics();
+    if (characteristics.size() > 24) characteristics.resize(24);
+    out += (char)characteristics.size();
+    for (Characteristic* characteristic : characteristics) {
+      putUUID(out, characteristic->UUID);
+      uint32_t properties = characteristic->getProperties();
+      out.append((const char*)&properties, 4);
+      std::vector<uint8_t> value;
+      lookupCachedValue(service->UUID, characteristic->UUID, value);
+      out += (char)value.size();
+      out.append((const char*)value.data(), value.size());
+    }
+  }
+  return out;
+}
+
+void BTDeviceManager::saveSnapshotIfChanged() {
+  static uint32_t lastSaveAt = 0;
+  if (!snapshotDirty || !trainerReady || (serviceManager == nullptr)) return;
+  // at most once a minute: values that change (training status) mustn't wear the flash
+  if ((lastSaveAt != 0) && (millis() - lastSaveAt < 60000)) return;
+  lastSaveAt = millis();
+  snapshotDirty = false;
+  std::string snapshot = buildSnapshot();
+  if (snapshot == savedSnapshot) return;
+  Preferences preferences;
+  if (preferences.begin(SNAPSHOT_NAMESPACE, false)) {
+    preferences.putBytes(SNAPSHOT_KEY, snapshot.data(), snapshot.size());
+    preferences.end();
+    savedSnapshot = snapshot;
+    log_i("Trainer services saved (%d bytes)", (int)snapshot.size());
+  }
+}
+
+void BTDeviceManager::restoreSnapshot() {
+  if (serviceManager == nullptr) return;
+  Preferences preferences;
+  if (!preferences.begin(SNAPSHOT_NAMESPACE, true)) return;
+  size_t length = preferences.getBytesLength(SNAPSHOT_KEY);
+  std::string in;
+  if ((length > 0) && (length < 4096)) {
+    in.resize(length);
+    preferences.getBytes(SNAPSHOT_KEY, &in[0], length);
+  }
+  preferences.end();
+  if (in.empty()) return;
+  savedSnapshot = in;
+
+  size_t pos = 0;
+  uint8_t version, nameLength, serviceCount;
+  if (!getByte(in, pos, version) || (version != SNAPSHOT_VERSION) || !getByte(in, pos, nameLength) || (pos + nameLength > in.size())) return;
+  std::string name = in.substr(pos, nameLength);
+  pos += nameLength;
+  std::string filter = SettingsManager::getTrainerDeviceName();
+  if (filter.empty() || (name.rfind(filter, 0) != 0)) {
+    log_i("Saved trainer services are for '%s', not '%s': not used", name.c_str(), filter.c_str());
+    return;
+  }
+  if (!getByte(in, pos, serviceCount)) return;
+  int restored = 0;
+  for (uint8_t serviceIndex = 0; serviceIndex < serviceCount; serviceIndex++) {
+    NimBLEUUID serviceUUID;
+    uint8_t advertised, characteristicCount;
+    if (!getUUID(in, pos, serviceUUID) || !getByte(in, pos, advertised) || !getByte(in, pos, characteristicCount)) return;
+    // the bridge's own services (FTMS emulation, Zwift's) take precedence
+    Service* service = serviceManager->getService(serviceUUID);
+    bool skip = (service != nullptr);
+    if (!skip) service = new Service(serviceUUID, advertised != 0, false);
+    for (uint8_t characteristicIndex = 0; characteristicIndex < characteristicCount; characteristicIndex++) {
+      NimBLEUUID characteristicUUID;
+      uint32_t properties;
+      uint8_t valueLength;
+      if (!getUUID(in, pos, characteristicUUID) || (pos + 4 > in.size())) {
+        if (!skip) delete service;
+        return;
+      }
+      memcpy(&properties, in.data() + pos, 4);
+      pos += 4;
+      if (!getByte(in, pos, valueLength) || (pos + valueLength > in.size())) {
+        if (!skip) delete service;
+        return;
+      }
+      std::vector<uint8_t> value((const uint8_t*)in.data() + pos, (const uint8_t*)in.data() + pos + valueLength);
+      pos += valueLength;
+      if (skip) continue;
+      service->addCharacteristic(new Characteristic(characteristicUUID, properties));
+      if (!value.empty()) {
+        std::lock_guard<std::mutex> guard(valueCacheMutex);
+        valueCache.push_back({serviceUUID, characteristicUUID, value});
+      }
+    }
+    if (!skip) {
+      // added last so the DirCon mDNS record lists it with all its characteristics in place
+      serviceManager->addService(service);
+      restored++;
+    }
+  }
+  snapshotDirty = false;
+  log_i("Restored %d services of '%s'", restored, name.c_str());
+  Telemetry::eventf(TelemetryEvent::TRAINER_CONNECTED, "%d services of %s remembered for Zwift", restored, name.c_str());
+}
 String BTDeviceManager::statusMessage = "";
 std::vector<NimBLEUUID> BTDeviceManager::pinnedCharacteristics{};
 
@@ -121,6 +347,7 @@ void BTDeviceManager::update() {
   }
   scanTimer.tick();
   connectTimer.tick();
+  saveSnapshotIfChanged();
   if (connected) {
     if (nimBLEClient != nullptr) {
       if (!nimBLEClient->isConnected()) {
@@ -278,6 +505,7 @@ bool BTDeviceManager::connectRemoteDevice(NimBLEAdvertisedDevice* remoteDevice) 
     }
     // discovery and setup finished: the power meter may use the radio now
     trainerReady = true;
+    snapshotDirty = true;
   } else {
     log_e("Connection to BLE device failed, service manager not available");
     nimBLEClient->disconnect();
@@ -362,7 +590,7 @@ bool BTDeviceManager::doScan(void* argument) {
         std::lock_guard<std::mutex> guard(scannedDevicesMutex);
         scannedDevices.clear();
       }
-      if (nimBLEScanner->start(0, BTDeviceManager::onScanEnd, false)) {
+      if (nimBLEScanner->start(TRAINER_SCAN_SECONDS, BTDeviceManager::onScanEnd, false)) {
         statusMessage = "Scanning...";
         log_i("BLE scan started successfully");
         return false;
@@ -399,8 +627,13 @@ void BTDeviceManager::handleScanEnd() {
     }
   } else {
     if (!connected) {
-      connectTimer.cancel();
-      connectTimer.every(BLE_CONNECT_INTERVAL, BTDeviceManager::doConnect);
+      if (getRemoteDevice() == nullptr) {
+        // other devices only (the scan timed out): keep looking
+        startScan();
+      } else {
+        connectTimer.cancel();
+        connectTimer.every(BLE_CONNECT_INTERVAL, BTDeviceManager::doConnect);
+      }
     }
   }
 }
@@ -475,6 +708,8 @@ bool BTDeviceManager::writeBLECharacteristic(const NimBLEUUID& serviceUUID, cons
 std::vector<uint8_t> BTDeviceManager::readBLECharacteristic(const NimBLEUUID& serviceUUID, const NimBLEUUID& characteristicUUID) {
   std::vector<uint8_t> returnData;
   if (!connected) {
+    // trainer away: answer with the value it gave last time, if any
+    if (lookupCachedValue(serviceUUID, characteristicUUID, returnData)) return returnData;
     log_e("BLE characteristic read failed: Not connected");
     return returnData;
   }
@@ -486,6 +721,11 @@ std::vector<uint8_t> BTDeviceManager::readBLECharacteristic(const NimBLEUUID& se
     if (remoteCharacteristic) {
       if (remoteCharacteristic->canRead()) {
         returnData = remoteCharacteristic->readValue();
+        if (returnData.empty()) {
+          lookupCachedValue(serviceUUID, characteristicUUID, returnData);
+        } else {
+          storeCachedValue(serviceUUID, characteristicUUID, returnData);
+        }
       } else {
         log_e("BLE characteristic read failed: Remote characteristic not readable");
       }

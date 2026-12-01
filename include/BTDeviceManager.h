@@ -37,6 +37,8 @@ class BTDeviceManager {
   static bool isReleased();
   // connected *and* service discovery/setup finished (connected is set earlier, in the connect callback)
   static bool isTrainerReady();
+  // recreate the last trainer's services for Zwift before the trainer connects (call once at boot)
+  static void restoreSnapshot();
   static std::vector<NimBLEAdvertisedDevice>* getScannedDevices();
   static String getStatusMessage();
 
@@ -52,6 +54,8 @@ class BTDeviceManager {
   static bool released;
   static volatile bool trainerReady;
   static void handleScanEnd();
+  static std::string buildSnapshot();
+  static void saveSnapshotIfChanged();
   static ServiceManager* serviceManager;
   static NimBLEClient* nimBLEClient;
   static std::vector<NimBLEUUID> remoteDeviceFilterUUIDs;
