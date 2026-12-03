@@ -96,6 +96,7 @@ std::string savedSnapshot;
 // task missed its 5 s watchdog and the bridge rebooted. Requests are queued here instead.
 struct GattRequest {
   bool isWrite;
+  bool isRead;                      // refresh of a remembered value
   Characteristic* characteristic;   // notification change: the state is read when it's processed
   NimBLEUUID service;
   NimBLEUUID uuid;
@@ -219,14 +220,14 @@ void BTDeviceManager::queueNotifyChange(Characteristic* characteristic) {
     if (!request.isWrite && (request.characteristic == characteristic)) return;  // already queued
   }
   if (gattQueue.size() >= MAX_GATT_QUEUE) return;
-  gattQueue.push_back({false, characteristic, NimBLEUUID(), NimBLEUUID(), {}, false});
+  gattQueue.push_back({false, false, characteristic, NimBLEUUID(), NimBLEUUID(), {}, false});
 }
 
 bool BTDeviceManager::queueWrite(const NimBLEUUID& serviceUUID, const NimBLEUUID& characteristicUUID, const std::vector<uint8_t>& data, bool withResponse) {
   if (!trainerReady) return false;
   std::lock_guard<std::mutex> guard(gattQueueMutex);
   if (gattQueue.size() >= MAX_GATT_QUEUE) return false;
-  gattQueue.push_back({true, nullptr, serviceUUID, characteristicUUID, data, withResponse});
+  gattQueue.push_back({true, false, nullptr, serviceUUID, characteristicUUID, data, withResponse});
   return true;
 }
 
@@ -244,6 +245,11 @@ void BTDeviceManager::processGattQueue() {
       if (gattQueue.empty()) return;
       request = gattQueue.front();
       gattQueue.erase(gattQueue.begin());
+    }
+    if (request.isRead) {
+      // one read per loop pass, so refreshing them doesn't hold the loop up
+      readBLECharacteristic(request.service, request.uuid);
+      return;
     }
     if (request.isWrite) {
       writeBLECharacteristic(request.service, request.uuid, &request.data, request.withResponse);
@@ -546,10 +552,20 @@ bool BTDeviceManager::connectRemoteDevice(NimBLEAdvertisedDevice* remoteDevice) 
             service->addCharacteristic(characteristic);
           }
           characteristic->setProperties(getProperties((*remoteCharacterisic)));
-          // read it now, in the main loop, so Zwift's reads are answered from the cache
+          // Zwift's reads are answered from the cache. A value not known yet is read now; one
+          // remembered from the last connection is refreshed later from the queue (reading them
+          // all here made the reconnect pause 6.9 s instead of ~4.5 s on 12-02)
           if ((*remoteCharacterisic)->canRead()) {
-            std::vector<uint8_t> value = (*remoteCharacterisic)->readValue();
-            if (!value.empty()) storeCachedValue((*remoteService)->getUUID(), (*remoteCharacterisic)->getUUID(), value);
+            std::vector<uint8_t> value;
+            if (lookupCachedValue((*remoteService)->getUUID(), (*remoteCharacterisic)->getUUID(), value)) {
+              std::lock_guard<std::mutex> guard(gattQueueMutex);
+              if (gattQueue.size() < MAX_GATT_QUEUE) {
+                gattQueue.push_back({false, true, nullptr, (*remoteService)->getUUID(), (*remoteCharacterisic)->getUUID(), {}, false});
+              }
+            } else {
+              value = (*remoteCharacterisic)->readValue();
+              if (!value.empty()) storeCachedValue((*remoteService)->getUUID(), (*remoteCharacterisic)->getUUID(), value);
+            }
           }
         }
       }

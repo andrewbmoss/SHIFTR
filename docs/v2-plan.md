@@ -651,3 +651,22 @@ Zwift are queued and done by the main loop (`BTDeviceManager::processGattQueue`,
 loop, dropped when the trainer disconnects; subscriptions are restored on connect as before).
 Zwift's reads are answered from a cache filled at connect (every readable characteristic is read
 then, in the loop) or remembered from the last connection.
+
+## Ride 2026-12-02 (`alpha.15`) and fix (`alpha.16`)
+
+87 min of log, SIM + virtual shifting throughout, no reboot (bridge up since the alpha.15 install
+on 12-01 07:26, 35 h including a night with the trainer off: the 30 s scans hold), heap ≥ 76 kB.
+
+- **Meter:** dropped at 18:41:23 while the cranks were still and slept; 73 tries over 6.7 min,
+  then "listening fully" when riding started (18:48:02) and connected 4 s later.
+- **Trainer unplugged** (rider's marker) 18:48:31, reconnected 18:49:28, control and shifting
+  back at once, Zwift stayed connected. The loop paused 2.6 s at the disconnect (a control-point
+  write waiting for the dead link) and 6.9 s during the reconnect, against 4.4–5.3 s before:
+  alpha.15 read every readable characteristic during the connect. alpha.16 reads only values it
+  doesn't know yet; remembered ones are refreshed from the queue afterwards, one per loop pass.
+- **Output accuracy:** with the meter as source, Zwift's power equalled meter × 1.055 within 2 W
+  in 97.5 % of samples; the rest are the 1 Hz log catching a new meter reading before the 100 ms
+  output refresh. 19 samples of 0 W while the trainer still showed power: 5 short coasts (the
+  meter's crank events stop too); the trainer's own power lags the flywheel.
+- **Calibration:** meter/trainer 1.016–1.033 per 10 min, 1.025 overall; factor 1.016–1.035,
+  drift −2.7 … +0.5 %, no warning.
