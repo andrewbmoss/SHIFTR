@@ -15,7 +15,7 @@ to the trainer over Bluetooth, shows up in Zwift as a Direct Connect (Ethernet)
 trainer that speaks the Zwift protocol, and turns Zwift's gear, grade and ERG
 commands into FTMS (or FE-C) commands for the trainer.
 
-**v2** adds a Bluetooth crank power meter (tested with a Power2Max NG) as Zwift's power
+**v2** adds a Bluetooth crank power meter (tested with a Power2Max NG and a Quarq) as Zwift's power
 source, with the trainer as a calibrated fallback, a logger that records the ride on the
 PC, a crash report, and the fixes that came out of logging 11 rides. v1 (trainer power
 only) stays on the [`saris-ftms`](../../tree/saris-ftms) branch.
@@ -82,7 +82,7 @@ Columns: see `docs/v2-plan.md`, "Phase 1".
 
 ### Power meter (v2)
 
-*Settings > Power meter* pairs a Bluetooth power meter (tested with a Power2Max NG):
+*Settings > Power meter* pairs a Bluetooth power meter (tested with a Power2Max NG and a Quarq):
 trainer connected, turn the cranks until the meter's LED blinks, *Find power meters*,
 *Use*. The bridge then connects to it whenever it's awake, next to the trainer, and shows
 its power, cadence and balance on the status page and in the log. By default Zwift then
@@ -95,8 +95,9 @@ whenever you start riding after a stop, so it usually connects within seconds of
 *Settings > Power to Zwift*, saved without a reboot:
 
 - **Zwift gets:** *Power meter, trainer as fallback* (default) or *Trainer only* (v1).
-- **Power meter scale:** the meter's reading is multiplied by this. 1.055 for the
-  Power2Max NG here: the Saris test showed it about 5.5 % below crank power.
+- **Power meter scale:** the meter's reading is multiplied by this. The default, 1.055, is
+  for the Power2Max NG here: the Saris test showed it about 5.5 % below crank power. With
+  another meter, start at 1.000.
 - **Chain loss** (default 3 %) sets the expected trainer factor, 1 / (1 − loss) = 1.031.
 - **Learned trainer factor:** during steady pedalling (both readings fresh, over 60 W and
   50 rpm, flywheel speed changing less than 0.15 m/s per second) the bridge learns

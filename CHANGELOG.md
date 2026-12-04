@@ -70,7 +70,11 @@ Power2Max NG and Zwift on Windows. The development log with every ride's finding
 - **Cold power-on**: the WT32-ETH01 sometimes starts in download mode (Ethernet lights, no web
   page). Press RESET. Hardware quirk, unchanged.
 - While the bridge reconnects to the trainer, it doesn't update Zwift for about 5 s.
-- Only the Power2Max NG has been tested as a power meter, and only the Saris H1 as a trainer.
+- Tested trainers: Saris H1 (11 rides) and Wahoo KICKR CORE (one session on alpha.7, SIM with
+  virtual shifting and ERG, before most of the stability fixes). Tested meters: Power2Max NG and
+  Quarq. Other Bluetooth FTMS trainers and Cycling Power meters should work but are untested.
+- The power meter scale defaults to 1.055, measured for the Power2Max NG here. With another
+  meter set it to 1.000 (or your own measurement) in *Settings > Power to Zwift*.
 - The meter-to-trainer ratio changes by a few percent from day to day and with power and
   cadence; the learned factor follows it within minutes, and Zwift uses the meter's power.
 
