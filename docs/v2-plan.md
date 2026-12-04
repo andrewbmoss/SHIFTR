@@ -670,3 +670,20 @@ on 12-01 07:26, 35 h including a night with the trainer off: the 30 s scans hold
   meter's crank events stop too); the trainer's own power lags the flywheel.
 - **Calibration:** meter/trainer 1.016–1.033 per 10 min, 1.025 overall; factor 1.016–1.035,
   drift −2.7 … +0.5 %, no warning.
+
+## Rides 2026-12-03 (ERG workout) and 2026-12-04 (`alpha.16`)
+
+Both clean: no reboot, no stall except the trainer connect itself, heap ≥ 65 kB. The trainer
+reconnect pause is 5.0 s / 4.6 s (alpha.15: 6.9 s).
+
+- **12-03:** the trainer dropped at 18:24:46 after ~10 min connected and idle (no riding yet; the
+  trainer's own sleep) and reconnected 4 s after riding started; the meter woke with it (89
+  tries, then connected 5 s later). ERG held the target: 5 s average of meter × 1.055 against the
+  target, median +0.4 % (p10 −4.1 %, p90 +5.9 %); by target band within 1 % except recovery
+  (145 W target, 149 W delivered). The trainer sends ~1 packet/s in ERG and several in SIM.
+- **12-04:** meter/trainer 1.042–1.054 every 10 min, 1.047 overall, the highest so far; drift up
+  to +2.0 %, no warning. The learned factor (1.046–1.050) followed it.
+- **What the ratio depends on** (6 rides, steady samples after the first 10 min): about +1.7 % per
+  100 W and −0.14 % per rpm; the larger part is a per-ride offset (−1.5 % on 11-28 to +2.1 % on
+  12-04 after allowing for power and cadence), which the 300 s learning absorbs. No change made:
+  Zwift gets the meter's power, and the factor only matters for the fallback and ERG targets.
