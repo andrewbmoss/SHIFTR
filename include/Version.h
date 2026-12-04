@@ -7,10 +7,10 @@
 
 #ifndef VERSION_H
 #define VERSION_H
-#define VERSION "v2.0.0-alpha.16-ftms"
-#define VERSION_MAJOR 1
-#define VERSION_MINOR 6
-#define VERSION_PATCH 1
+#define VERSION "v2.0.0-ftms"
+#define VERSION_MAJOR 2
+#define VERSION_MINOR 0
+#define VERSION_PATCH 0
 #define VERSION_BUILD "saris"
-#define VERSION_TIMESTAMP "2026-Nov-22"
+#define VERSION_TIMESTAMP "2026-Dec-04"
 #endif

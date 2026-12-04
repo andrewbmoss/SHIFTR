@@ -15,8 +15,14 @@ to the trainer over Bluetooth, shows up in Zwift as a Direct Connect (Ethernet)
 trainer that speaks the Zwift protocol, and turns Zwift's gear, grade and ERG
 commands into FTMS (or FE-C) commands for the trainer.
 
+**v2** adds a Bluetooth crank power meter (tested with a Power2Max NG) as Zwift's power
+source, with the trainer as a calibrated fallback, a logger that records the ride on the
+PC, a crash report, and the fixes that came out of logging 11 rides. v1 (trainer power
+only) stays on the [`saris-ftms`](../../tree/saris-ftms) branch.
+
 Wiring and the first flash are in [WIRING.md](WIRING.md). Release notes for each
-version are in [CHANGELOG.md](CHANGELOG.md).
+version are in [CHANGELOG.md](CHANGELOG.md); prebuilt binaries are on the
+[Releases](../../releases) page.
 
 ## What changed compared to upstream SHIFTR
 
@@ -79,8 +85,10 @@ Columns: see `docs/v2-plan.md`, "Phase 1".
 *Settings > Power meter* pairs a Bluetooth power meter (tested with a Power2Max NG):
 trainer connected, turn the cranks until the meter's LED blinks, *Find power meters*,
 *Use*. The bridge then connects to it whenever it's awake, next to the trainer, and shows
-its power, cadence and balance on the status page and in the log. Zwift still gets the
-trainer's power unless *Power to Zwift* says otherwise (below).
+its power, cadence and balance on the status page and in the log. By default Zwift then
+gets the meter's power (*Power to Zwift*, below). The meter only advertises for about a
+minute after it wakes; the bridge listens hardest for the first 90 s of a search and
+whenever you start riding after a stop, so it usually connects within seconds of pedalling.
 
 ### Power to Zwift (v2)
 
@@ -115,6 +123,15 @@ trainer's power unless *Power to Zwift* says otherwise (below).
 The scale and chain loss were measured with the chain on the small ring. With the chain on
 the big ring, chain losses are smaller and the factor sits 2–4 % lower; click *Reset
 learning* after moving the chain.
+
+## Diagnostics and crash report (v2)
+
+`http://<bridge>/probe` (*Diagnostics* at the bottom of the status page) shows a snapshot
+of the Zwift protocol state, a power meter probe and the **crash report**: if the bridge
+ever restarts after a crash, the core dump stays in flash and the page shows the task, the
+backtrace and the reset reason. *Download* saves the dump (`/crash/dump`) for an issue
+report; *Clear* removes it so the next one stands out. The logger also records every
+restart with its reason.
 
 ## Virtual shifting feel (v1.5, v1.6)
 
@@ -217,8 +234,10 @@ for real-world hills, or lower it if you want climbs gentler than the road.
 5. PlatformIO sidebar > `wt32-eth01` > **Upload and Monitor**. You should see the boot log and, once Ethernet is up, a line like
    `Ethernet DHCP successful with IP 192.168.1.50`.
 
-Prebuilt binaries are in `firmware/` if you'd rather not build. Flash
-`shiftr-saris-merged.bin` at address `0x0` with
+Prebuilt binaries are on the [Releases](../../releases) page and in `firmware/` if you'd
+rather not build. For the first flash, write the merged image
+(`shiftr-saris-merged-v2.0.0.bin` on the release, `shiftr-saris-merged.bin` in `firmware/`)
+at address `0x0` with
 [esptool-js](https://espressif.github.io/esptool-js/) in Chrome or Edge, or with
 `esptool.py write_flash 0x0 shiftr-saris-merged.bin`.
 
@@ -242,6 +261,9 @@ Prebuilt binaries are in `firmware/` if you'd rather not build. Flash
   *Cadence*. It shows a Direct Connect/Ethernet icon. Don't pair the Saris itself.
 - Pair the Zwift Click (or Play) as usual over Bluetooth. Zwift offers virtual shifting
   once the controllable trainer speaks the Zwift protocol.
+- From v2, Zwift can find SHIFTR before the trainer wakes up: the bridge remembers the
+  trainer's services from its last connection. The first time after installing v2, wake
+  the trainer before starting Zwift so the bridge can learn them.
 
 ## What to check on the first ride
 
@@ -261,8 +283,12 @@ the trainer. If FTMS misbehaves, try the *FE-C* protocol. The Saris advertised b
 
 Over Ethernet, without the CP2102:
 
-- Web page > *Firmware update*, upload `.pio/build/wt32-eth01/firmware.bin`; or
+- Web page > *Firmware update*, upload the release's `shiftr-saris-firmware-v2.0.0.bin`
+  (or your own `.pio/build/wt32-eth01/firmware.bin`); settings are kept; or
 - edit `upload_port`/`--auth` in the `[env:wt32-eth01_ota]` section of `platformio.ini`, then run `pio run -e wt32-eth01_ota -t upload`.
+
+To go back to v1, upload `firmware/firmware.bin` from the `saris-ftms` branch (v1.6.2) the
+same way. v2's own settings (power meter, power to Zwift) are kept for a later return to v2.
 
 ## Tests
 

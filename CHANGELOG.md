@@ -5,6 +5,88 @@ v1.4.0 by Jürgen Leber, on which it is based. Firmware versions carry an `-ftms
 Developed and tested with a Saris H1 (Hammer), Zwift on Windows, a Zwift Cog and a Zwift
 Click, through a WT32-ETH01 on Ethernet.
 
+## v2.0.0-ftms (2026-12-04)
+
+v2 adds a crank power meter as Zwift's power source, a logger for the PC and a crash report,
+and makes the bridge hold up through dropouts and restarts. Developed over 16 alpha builds and
+tested on 11 logged rides (SIM with virtual shifting, ERG workouts, a race) with a Saris H1, a
+Power2Max NG and Zwift on Windows. The development log with every ride's findings is
+[docs/v2-plan.md](docs/v2-plan.md).
+
+### Added
+- **Power meter** (*Settings > Power meter*): pairs a Bluetooth Cycling Power meter (tested
+  with a Power2Max NG) and connects to it whenever it's awake, alongside the trainer. Power,
+  cadence, balance, battery and signal on the status page and in the log. The page shows the
+  connection live (try count, then connected).
+- **Power to Zwift** (*Settings > Power to Zwift*): Zwift gets the meter's power × a scale
+  (1.055 for the Power2Max NG here), refreshed every 100 ms. If the meter drops out, Zwift gets
+  the trainer's power × a learned factor, so the number doesn't jump. *Trainer only* gives v1
+  behaviour.
+- **Learned trainer factor**: crank ÷ trainer power, learned during steady riding with a
+  5-minute time constant after a 2-minute warm-up, and saved. ERG and target-power modes ask
+  the trainer for target ÷ factor, so the power meter shows what Zwift asks for (ERG held the
+  target within 0.4 % at the median on the 12-03 workout).
+- **Drift warning**: when the factor is more than 4 % from the expected one, the status page
+  says so and offers a spindown or *Release trainer*.
+- **Spindown from the status page** for FTMS trainers that support it (Saris H1), with
+  step-by-step prompts. Zwift's commands are held back while it runs.
+- **Release / Reconnect trainer**: the bridge lets go of the trainer (e.g. for the Saris app)
+  while Zwift keeps getting the power meter, and takes it back without a power cycle.
+- **Logger** (`/logger`, Chrome or Edge): everything the bridge knows, once a second, plus
+  events (connections, shifts, ERG targets, mode changes, markers), kept in the browser and
+  downloaded as CSV. The bridge keeps the last 4 minutes, so a slow or briefly closed tab loses
+  nothing, and the log says when the browser paused the tab.
+- **Diagnostics** (`/probe`): Zwift protocol snapshot, power meter probe, and the **crash
+  report** from the flash core dump (task, backtrace, reset reason; `/crash/dump` downloads it,
+  *Clear* removes it). Each boot logs the reset reason and whether a dump is waiting.
+- **Zwift sees SHIFTR before the trainer wakes**: the trainer's services are remembered and
+  published at boot, so Zwift can pair while the trainer is asleep; data starts when it
+  connects.
+
+### Changed
+- The power meter is searched for only while the trainer is connected, listening all the time
+  for the first 90 s of a search and whenever riding resumes after a stop (when the meter
+  wakes), and half the time otherwise, so a meter that isn't there doesn't take airtime from
+  the trainer all ride.
+- All trainer Bluetooth traffic happens in the main loop. Zwift's subscriptions and pass-through
+  writes are queued; its reads are answered from values read at connect.
+- Trainer scans last 30 s and restart, instead of running until the trainer appears.
+
+### Fixed
+- **Reboot when Zwift reconnects mid-ride** (task watchdog): Zwift's subscription write in the
+  network task collided with the bridge's own trainer command and blocked past 5 s. Found from
+  the crash report after a Zwift crash in a race.
+- **Crash after many hours with the trainer off**: the Bluetooth library kept every phone it
+  heard during an endless scan until memory ran out (in addition to the v1.6.2 fix of the
+  bridge's own list).
+- Trainer connected twice at start-up, replacing the first connection.
+- A drift warning at the start of rides: the first minutes, when the two meters disagree most,
+  no longer set the factor.
+- The power meter needed *Use* pressed several times when pairing.
+- Smaller fixes from a code review: a scan timer that could stop for good, scan-end handling in
+  the Bluetooth task, unsynchronised state shared with the power meter task.
+
+### Known issues
+- **Cold power-on**: the WT32-ETH01 sometimes starts in download mode (Ethernet lights, no web
+  page). Press RESET. Hardware quirk, unchanged.
+- While the bridge reconnects to the trainer, it doesn't update Zwift for about 5 s.
+- Only the Power2Max NG has been tested as a power meter, and only the Saris H1 as a trainer.
+- The meter-to-trainer ratio changes by a few percent from day to day and with power and
+  cadence; the learned factor follows it within minutes, and Zwift uses the meter's power.
+
+## v1.6.2-ftms (2026-11-25)
+
+### Fixed
+- **Crash after many hours with the trainer off** (inherited from upstream SHIFTR). While it
+  looks for the trainer, the bridge scans without end and added every Bluetooth advertisement
+  to a list, with no de-duplication and no limit. Phones and watches change their advertising
+  data constantly, so the list kept growing until memory ran out and the ESP32 aborted
+  (found from a core dump: `operator new` failing in the NimBLE task). The list now keeps only
+  named devices, each once, at most 24, with its memory reserved up front; the trainer always
+  gets a slot.
+- Each trainer reconnect created a new Bluetooth client and never freed the old one.
+- A new scan callback object was allocated on every scan start and never freed.
+
 ## v1.6.1-ftms (2026-11-22)
 
 ### Added
